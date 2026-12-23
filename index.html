@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Snowflake grower: grow a snow crystal and share it</title>
+<meta name="description" content="Pick the weather and watch a snow crystal grow on your GPU, by a published scientific model of how snowflakes get their six arms. No two are alike. Share yours.">
+<meta name="theme-color" content="#061021">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Every snowflake is different. Grow yours.">
+<meta property="og:description" content="Pick the weather and watch a snow crystal grow by a published scientific model. No two are alike. Then share yours.">
+<meta property="og:url" content="https://snowflake.tsortanidis.app/">
+<meta property="og:image" content="https://snowflake.tsortanidis.app/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/src/style.css">
+<script defer src="https://umami-837106632898.us-central1.run.app/app.js" data-website-id="54f100e6-30f1-4a9e-82e1-169f3d685c06" data-domains="snowflake.tsortanidis.app"></script>
+</head>
+<body>
+<canvas id="sky" role="img" aria-label="A snow crystal growing on dark glass"></canvas>
+
+<header class="label">
+  <h1 class="visually-hidden">Snowflake grower</h1>
+  <p id="name" class="name">Snowflake grower</p>
+  <button id="how" type="button" class="quiet">How it works</button>
+  <p id="born" class="born"></p>
+  <p id="size" class="size"></p>
+  <p id="status" class="visually-hidden" role="status"></p>
+</header>
+
+<section class="weather" aria-label="Weather">
+  <div class="dial" style="--stops: 10">
+    <label for="cold">Cold</label>
+    <input id="cold" type="range" min="0" max="10" step="1" value="5" aria-describedby="cold-out">
+    <output id="cold-out" for="cold"></output>
+  </div>
+  <div class="dial" style="--stops: 4">
+    <label for="humid">Humid</label>
+    <input id="humid" type="range" min="0" max="31" step="1" value="14" aria-describedby="humid-out">
+    <output id="humid-out" for="humid"></output>
+  </div>
+  <div class="dial" style="--stops: 7">
+    <label for="windy">Windy</label>
+    <input id="windy" type="range" min="0" max="7" step="1" value="2" aria-describedby="windy-out">
+    <output id="windy-out" for="windy"></output>
+  </div>
+  <div class="actions">
+    <button id="surprise" type="button">Surprise me</button>
+    <button id="grow" type="button">Grow</button>
+    <button id="share" type="button" class="primary" disabled>Share</button>
+  </div>
+</section>
+
+<dialog id="share-sheet" aria-labelledby="share-title">
+  <div class="sheet">
+    <header class="sheet-head">
+      <h2 id="share-title" tabindex="-1" autofocus>Share this flake</h2>
+      <button type="button" class="quiet" data-close>Done</button>
+    </header>
+    <div class="preview"><canvas id="card" width="1080" height="1920" role="img" aria-label="Preview of the picture to share"></canvas></div>
+    <fieldset class="shape">
+      <legend class="visually-hidden">Shape of the picture</legend>
+      <label><input type="radio" name="shape" value="story" checked><span>Story</span></label>
+      <label><input type="radio" name="shape" value="square"><span>Square</span></label>
+    </fieldset>
+    <div class="ways">
+      <button id="share-image" type="button" class="primary">Share picture</button>
+      <button id="share-clip" type="button">Record clip</button>
+      <button id="share-link" type="button">Copy link</button>
+    </div>
+    <p id="share-note" class="note" role="status"></p>
+  </div>
+</dialog>
+
+<dialog id="how-sheet" aria-labelledby="how-title">
+  <div class="sheet prose">
+    <header class="sheet-head">
+      <h2 id="how-title" tabindex="-1" autofocus>How a snowflake grows here</h2>
+      <button type="button" class="quiet" data-close>Done</button>
+    </header>
+
+    <p>Nothing on this page is drawn by hand or picked from a gallery. Each flake is computed as you watch, on your graphics chip, by a model that two mathematicians, Janko Gravner and David Griffeath, published in 2008. By their account it was the first model to capture how real crystals both branch and keep flat facets, and it grows most of the known kinds of flat snowflake, from plain plates to ferns.</p>
+    <p id="how-live" class="live"></p>
+
+    <h3>The model</h3>
+    <p>The sky is a honeycomb of cells, each about 5 micrometres across. One cell in the middle is ice. All the others hold water vapour. Then the same five steps repeat, thousands of times:</p>
+    <ol>
+      <li><b>Vapour spreads.</b> Each cell takes the average of itself and its six neighbours.</li>
+      <li><b>Vapour settles.</b> At the edge of the crystal it becomes a thin, almost liquid layer on the ice. A small share freezes at once.</li>
+      <li><b>Ice attaches.</b> An edge cell joins the crystal once its layer is thick enough. A cell in a corner, with three icy neighbours, needs less than a cell on a flat side or a tip. With four it joins at once.</li>
+      <li><b>Some melts back.</b> A little of the layer returns to vapour.</li>
+      <li><b>Chance.</b> The vapour in each cell goes up or down by one part in a hundred thousand.</li>
+    </ol>
+
+    <h3>Why six arms</h3>
+    <p>Ice is built on a hexagonal lattice, so a young crystal is a six-sided plate. Its six corners reach further into the vapour than its sides, so they collect more and grow faster, and the faster they grow the more they starve what lies between them. That runaway is what makes arms, and later side branches. Working against it, corners fill in more easily than tips advance, which keeps edges straight. Arms or facets: the weather decides which wins.</p>
+    <p>All six arms grow in the same air at the same moments, so they come out alike. No two flakes take the same path through the clouds, so no two come out alike.</p>
+
+    <h3>What the weather does</h3>
+    <ul>
+      <li><b>Humid</b> is the amount of vapour at the start. More vapour means faster growth and more branching.</li>
+      <li><b>Cold</b> picks one of eleven sets of numbers for steps 2 to 4, each published with a figure in the paper.</li>
+      <li><b>Windy</b> is the journey. The vapour slowly rises, the paper's stand-in for a crystal that tumbles through the air, and the flake is carried through one to three other patches of cloud, a few degrees warmer or colder. Each change marks all six arms at the same distance from the centre.</li>
+    </ul>
+
+    <h3>What is real</h3>
+    <ul>
+      <li>The physics: vapour that arrives by diffusion, attachment that depends on the local shape of the edge, and a liquid-like layer on the ice. This is the accepted account of why snow crystals branch and why they have facets.</li>
+      <li>The relief you see is the model's own crystal mass. Ridges along the arms and ribs across the plates come out of the five steps, as they do in photographs of real crystals.</li>
+      <li>Calm air uses the paper's rule and numbers unchanged, apart from a few percent of variation from flake to flake.</li>
+    </ul>
+
+    <h3>What is simplified</h3>
+    <ul>
+      <li><b>It is flat.</b> The model is two-dimensional. Real crystals also grow as columns, needles and capped columns, and none of those can appear here.</li>
+      <li><b>The symmetry is perfect.</b> We compute one twelfth of the flake and mirror it, chance included. Real flakes are only roughly symmetric, and most are far messier than the ones people photograph.</li>
+      <li><b>The degrees are ours.</b> The paper does not tie its numbers to temperatures. We lined its eleven sets up along the trend of real snow between −10 and −20 °C: plates at both ends, branching stars in the middle. The same goes for a flake that changes cloud: we rescale the vapour so that "humid" keeps its meaning.</li>
+      <li><b>Sizes are nominal.</b> Millimetres come from the paper's estimate of 5 micrometres per cell.</li>
+      <li><b>The light is art.</b> Real snow crystals are photographed against coloured back-light. We imitate that look from the model's thickness. It is not a simulation of optics.</li>
+      <li><b>The arithmetic is whole numbers.</b> That costs a little precision and buys this: every phone and laptop computes the same bits, so a link grows the same flake everywhere.</li>
+    </ul>
+
+    <h3>Sources</h3>
+    <ul class="sources">
+      <li>J. Gravner and D. Griffeath, “Modeling snow crystal growth II: A mesoscopic lattice map with plausible dynamics”, <i>Physica D</i> 237 (2008), 385–404. The model, and every set of numbers used here.</li>
+      <li>C. Reiter, “A local cellular model for snow crystal growth”, <i>Chaos, Solitons &amp; Fractals</i> 23 (2005), 1111–1119. The simpler model it refines.</li>
+      <li>U. Nakaya, <i>Snow Crystals: Natural and Artificial</i>, Harvard University Press, 1954. The diagram of crystal type against temperature and humidity.</li>
+      <li>K. Libbrecht, “The physics of snow crystals”, <i>Reports on Progress in Physics</i> 68 (2005), 855–895.</li>
+      <li>W. Mullins and R. Sekerka, “Morphological stability of a particle growing by diffusion or heat flow”, <i>Journal of Applied Physics</i> 34 (1963), 323–329. The runaway that makes branches.</li>
+    </ul>
+    <p class="colophon">Made by <a href="https://tsortanidis.app" rel="author">Christos Tsortanidis</a>, one of a new app almost every day. The code is open: <a href="https://github.com/cstsortan/snowflake">github.com/cstsortan/snowflake</a>. The typeface is Sofia Sans by Lettersoup; its licence and the other credits are in the <a href="/third-party-notices.txt">notices</a>.</p>
+  </div>
+</dialog>
+
+<noscript><p class="fallback">The snowflake grower needs JavaScript and a graphics chip to compute its crystals.</p></noscript>
+<p id="unsupported" class="fallback" hidden>This browser cannot run the snowflake grower: it needs WebGL 2 or WebGPU. A current Safari, Chrome, Edge or Firefox will do.</p>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

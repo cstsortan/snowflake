@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && cp THIRD_PARTY_NOTICES dist/third-party-notices.txt",
     "preview": "vite preview",
     "test": "node --test \"test/*.test.ts\"",
     "test:gpu": "node scripts/gpu-parity.mjs",
@@ -19,5 +19,9 @@
     "playwright": "^1.66.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
+  },
+  "dependencies": {
+    "@fontsource-variable/sofia-sans": "^5.3.1",
+    "@fontsource-variable/sofia-sans-extra-condensed": "^5.3.1"
   }
 }
