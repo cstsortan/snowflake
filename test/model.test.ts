@@ -3,12 +3,12 @@ import { test } from 'node:test';
 import { ONE, fix, frac, hash, mulfrac } from '../src/model/fixed.ts';
 import { fold, hexDistance } from '../src/model/lattice.ts';
 import { Reference } from '../src/model/reference.ts';
-import type { Kinetics, SimConfig } from '../src/model/params.ts';
+import { FLAG_ENTERING, type Kinetics, type SimConfig } from '../src/model/params.ts';
 
 const dendrite: Kinetics = { beta: 1.3, alpha: 0.08, theta: 0.025, kappa: 0.003, mu: 0.07, gamma: 0.00005, sigma: 0, gain: 0 };
 const config = (over: Partial<SimConfig> = {}, k: Partial<Kinetics> = {}): SimConfig => ({
   radius: 24, stopRadius: 18, maxSteps: 1e9, rho: 0.8, seed: 7,
-  schedule: [{ from: 0, kinetics: { ...dendrite, ...k } }], ...over,
+  stages: [{ at: 0, kinetics: { ...dendrite, ...k }, entry: 1 }], ...over,
 });
 
 test('mulfrac is the product to within three units', () => {
@@ -60,8 +60,9 @@ test('one step on a tiny grid matches the rule worked by hand', () => {
   // A site two steps out has only vapour around it: nothing changes.
   assert.equal(ref.d[ref.index(2, 0)], rho);
   assert.equal(ref.b[ref.index(2, 0)], 0);
-  // The seed keeps its mass and counts the step.
-  assert.deepEqual([ref.a[ref.index(0, 0)], ref.c[ref.index(0, 0)], ref.d[ref.index(0, 0)]], [1, ONE, 1]);
+  // The seed keeps its mass; its spare slots hold the flags and the step count.
+  const o = ref.index(0, 0);
+  assert.deepEqual([ref.a[o], ref.b[o], ref.c[o], ref.d[o]], [1, 0, ONE, 1]);
 });
 
 test('a site attaches when its boundary mass reaches beta', () => {
@@ -112,10 +113,28 @@ test('the same configuration grows the same crystal, another seed a different on
 test('growth stops when the main branch reaches the stop radius', () => {
   const ref = new Reference(config({ radius: 16, stopRadius: 8 }));
   ref.run(3000);
-  assert.ok(ref.frozen);
-  assert.equal(ref.tip(), 8);
+  assert.ok(ref.stopped);
+  assert.ok(ref.tip() === 8 || ref.tip() === 9, `tip ${ref.tip()}`);   // one more step runs before the books notice
+  assert.equal(ref.steps, ref.a[ref.index(8, 0)], 'two steps after the step of attachment');
   const steps = ref.steps, state = ref.wedge();
   ref.run(50);
   assert.equal(ref.steps, steps);
   assert.deepEqual(ref.wedge(), state);
+});
+
+test('a stage begins when the main branch reaches its radius, and its entry scales the vapour once', () => {
+  const calm = config({ radius: 20, stopRadius: 20 });
+  const stormy = config({ radius: 20, stopRadius: 20, stages: [calm.stages[0], { at: 5, kinetics: { ...dendrite, beta: 2.5 }, entry: 0.5 }] });
+  const a = new Reference(calm), b = new Reference(stormy);
+  while (!a.a[a.index(5, 0)]) { a.step(); b.step(); }
+  // The site attached in the last step. The books notice in the next one, the weather turns in the one after.
+  a.step(); b.step();
+  assert.equal(b.flags, 1 | FLAG_ENTERING);
+  assert.deepEqual(b.wedge().filter((_, i) => i !== 1), a.wedge().filter((_, i) => i !== 1), 'same crystal until the stage begins');
+  const far = a.index(-18, 9);
+  a.step(); b.step();
+  assert.equal(b.flags, 1);
+  assert.ok(Math.abs(b.d[far] / a.d[far] - 0.5) < 1e-6, 'vapour halved far from the crystal');
+  a.run(200); b.run(200);
+  assert.ok(b.tip() < a.tip(), `less vapour and a higher threshold slow the branch (${b.tip()} < ${a.tip()})`);
 });

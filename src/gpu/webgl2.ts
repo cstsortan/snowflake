@@ -3,7 +3,7 @@
 
 import { fix } from '../model/fixed.ts';
 import { wedgeSize } from '../model/lattice.ts';
-import { quantize, segmentAt, type SimConfig } from '../model/params.ts';
+import { FLAG_STAGE, FLAG_STOPPED, packStages, type SimConfig } from '../model/params.ts';
 import type { Backend, Probe } from './backend.ts';
 import vertexSource from './glsl/fullscreen.vert.glsl?raw';
 import simSource from './glsl/sim.frag.glsl?raw';
@@ -34,6 +34,8 @@ export function uniforms(gl: GL, program: WebGLProgram) {
   return {
     i: (name: string, v: number) => gl.uniform1i(loc(name), v),
     u: (name: string, v: number) => gl.uniform1ui(loc(name), v),
+    iv: (name: string, v: Int32Array) => gl.uniform1iv(loc(name), v),
+    uv4: (name: string, v: Uint32Array) => gl.uniform4uiv(loc(name), v),
     f: (name: string, ...v: number[]) => {
       if (v.length === 1) gl.uniform1f(loc(name), v[0]);
       else if (v.length === 2) gl.uniform2f(loc(name), v[0], v[1]);
@@ -78,7 +80,8 @@ export function createWebGL2Sim(gl: GL): WebGL2Sim {
   gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   let probeSync: WebGLSync | null = null;
-  let probe: Probe = { tip: 0, steps: 0, frozen: false };
+  const noProbe: Probe = { tip: 0, steps: 0, stopped: false, stage: 0 };
+  let probe = noProbe;
   let steps = 0;
 
   const draw = (program: WebGLProgram, from: WebGLTexture, to: WebGLFramebuffer, w: number, h: number) => {
@@ -102,7 +105,7 @@ export function createWebGL2Sim(gl: GL): WebGL2Sim {
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, probeBuffer);
     gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    probe = { tip: out[0], steps: out[1], frozen: out[2] === 1 };
+    probe = { tip: out[0], steps: out[1], stopped: (out[2] & FLAG_STOPPED) !== 0, stage: out[2] & FLAG_STAGE };
   };
 
   return {
@@ -128,41 +131,29 @@ export function createWebGL2Sim(gl: GL): WebGL2Sim {
       init.set([1, 0, fix(1), 0]);
       gl.bindTexture(gl.TEXTURE_2D, front.texture);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA_INTEGER, gl.UNSIGNED_INT, init);
+      const { words, at } = packStages(cfg);
+      for (const [program, u] of [[diffuse, uDiffuse], [attach, uAttach], [probeProgram, uProbe]] as const) {
+        gl.useProgram(program);
+        u.i('uRadius', cfg.radius); u.i('uStop', cfg.stopRadius); u.iv('uAt', at); u.uv4('uStage', words); u.u('uSeed', cfg.seed >>> 0);
+      }
       steps = 0;
-      probe = { tip: 0, steps: 0, frozen: false };
+      probe = noProbe;
       if (probeSync) { gl.deleteSync(probeSync); probeSync = null; }
     },
 
     step(n) {
       n = Math.min(n, cfg.maxSteps - steps);
       gl.disable(gl.BLEND);
-      while (n > 0) {
-        const { kinetics, until } = segmentAt(cfg.schedule, steps);
-        const q = quantize(kinetics);
-        const run = Math.min(n, until - steps);
-        gl.useProgram(diffuse);
-        uDiffuse.i('uRadius', cfg.radius); uDiffuse.i('uStop', cfg.stopRadius); uDiffuse.u('uKappa', q.kappa);
-        gl.useProgram(attach);
-        uAttach.i('uRadius', cfg.radius); uAttach.i('uStop', cfg.stopRadius);
-        uAttach.u('uBeta', q.beta); uAttach.u('uAlpha', q.alpha); uAttach.u('uTheta', q.theta);
-        uAttach.u('uMu', q.mu); uAttach.u('uGamma', q.gamma); uAttach.u('uSigma', q.sigma);
-        uAttach.u('uGain', q.gain); uAttach.u('uGainSign', q.gainSign); uAttach.u('uSeed', cfg.seed >>> 0);
-        for (let i = 0; i < run; i++) {
-          draw(diffuse, front.texture, back.framebuffer, width, height);
-          gl.useProgram(attach);
-          uAttach.u('uStep', steps + i);
-          draw(attach, back.texture, front.framebuffer, width, height);
-        }
-        steps += run;
-        n -= run;
+      for (let i = 0; i < n; i++) {
+        draw(diffuse, front.texture, back.framebuffer, width, height);
+        draw(attach, back.texture, front.framebuffer, width, height);
       }
+      steps += Math.max(n, 0);
     },
 
     requestProbe() {
       collectProbe();
       if (probeSync) return;
-      gl.useProgram(probeProgram);
-      uProbe.i('uRadius', cfg.radius); uProbe.i('uStop', cfg.stopRadius);
       draw(probeProgram, front.texture, probeTarget.framebuffer, 1, 1);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, probeBuffer);
       gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0);

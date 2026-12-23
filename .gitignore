@@ -5,3 +5,4 @@ reel/
 .*/
 *.log
 .DS_Store
+scratch/

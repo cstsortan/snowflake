@@ -3,7 +3,7 @@
 
 import { fix } from '../model/fixed.ts';
 import { wedgeSize } from '../model/lattice.ts';
-import { quantize, segmentAt, type SimConfig } from '../model/params.ts';
+import { FLAG_STAGE, FLAG_STOPPED, packStages, type SimConfig } from '../model/params.ts';
 import type { Backend, Probe } from './backend.ts';
 import simSource from './wgsl/sim.wgsl?raw';
 
@@ -28,11 +28,12 @@ export function createWebGPUSim(device: GPUDevice): WebGPUSim {
   const pipeline = (entryPoint: string) => device.createComputePipeline({ layout: pipelineLayout, compute: { module, entryPoint } });
   const diffuse = pipeline('diffuse'), attach = pipeline('attach'), probePipeline = pipeline('probe');
 
-  const params = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const params = device.createBuffer({ size: 224, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const probeOut = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
   const probeRead = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   let probePending = false;
-  let probe: Probe = { tip: 0, steps: 0, frozen: false };
+  const noProbe: Probe = { tip: 0, steps: 0, stopped: false, stage: 0 };
+  let probe = noProbe;
 
   let cfg: SimConfig;
   let width = 0, height = 0, steps = 0, generation = 0;
@@ -72,33 +73,31 @@ export function createWebGPUSim(device: GPUDevice): WebGPUSim {
       init.set([1, 0, fix(1), 0]);
       device.queue.writeBuffer(front!, 0, init);
       device.queue.writeBuffer(back!, 0, new Uint32Array(w * h * 4));
+      const { words, at } = packStages(cfg);
+      const p = new Uint32Array(56);
+      new Int32Array(p.buffer).set([cfg.radius, cfg.stopRadius, w]);
+      p[3] = cfg.seed >>> 0;
+      new Int32Array(p.buffer).set(at, 4);
+      p.set(words, 8);
+      device.queue.writeBuffer(params, 0, p);
       steps = 0;
       generation++;
-      probe = { tip: 0, steps: 0, frozen: false };
+      probe = noProbe;
     },
 
     step(n) {
       n = Math.min(n, cfg.maxSteps - steps);
-      while (n > 0) {
-        const { kinetics, until } = segmentAt(cfg.schedule, steps);
-        const q = quantize(kinetics);
-        const run = Math.min(n, until - steps);
-        const p = new Uint32Array(16);
-        new Int32Array(p.buffer).set([cfg.radius, cfg.stopRadius, width]);
-        p.set([cfg.seed >>> 0, q.beta, q.alpha, q.theta, q.kappa, q.mu, q.gamma, q.sigma, q.gain, q.gainSign], 3);
-        device.queue.writeBuffer(params, 0, p);
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginComputePass();
-        const gx = Math.ceil(width / 8), gy = Math.ceil(height / 8);
-        for (let i = 0; i < run; i++) {
-          pass.setPipeline(diffuse); pass.setBindGroup(0, forth); pass.dispatchWorkgroups(gx, gy);
-          pass.setPipeline(attach); pass.setBindGroup(0, backAgain); pass.dispatchWorkgroups(gx, gy);
-        }
-        pass.end();
-        device.queue.submit([encoder.finish()]);
-        steps += run;
-        n -= run;
+      if (n <= 0) return;
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      const gx = Math.ceil(width / 8), gy = Math.ceil(height / 8);
+      for (let i = 0; i < n; i++) {
+        pass.setPipeline(diffuse); pass.setBindGroup(0, forth); pass.dispatchWorkgroups(gx, gy);
+        pass.setPipeline(attach); pass.setBindGroup(0, backAgain); pass.dispatchWorkgroups(gx, gy);
       }
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+      steps += n;
     },
 
     requestProbe() {
@@ -115,7 +114,7 @@ export function createWebGPUSim(device: GPUDevice): WebGPUSim {
         const out = new Uint32Array(probeRead.getMappedRange().slice(0));
         probeRead.unmap();
         probePending = false;
-        if (asked === generation) probe = { tip: out[0], steps: out[1], frozen: out[2] === 1 };
+        if (asked === generation) probe = { tip: out[0], steps: out[1], stopped: (out[2] & FLAG_STOPPED) !== 0, stage: out[2] & FLAG_STAGE };
       }, () => { probePending = false; });
     },
 

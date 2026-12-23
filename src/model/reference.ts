@@ -4,7 +4,7 @@
 
 import { ONE, fix, hash, mulfrac } from './fixed.ts';
 import { NEIGHBOURS, fold, hexDistance } from './lattice.ts';
-import { quantize, segmentAt, type SimConfig } from './params.ts';
+import { FLAG_ENTERING, FLAG_STAGE, FLAG_STOPPED, MAX_STAGES, STAGE_WORDS, packStages, type SimConfig } from './params.ts';
 
 export class Reference {
   readonly size: number;
@@ -16,13 +16,16 @@ export class Reference {
   c: Uint32Array;
   /** diffusive mass (vapour) */
   d: Uint32Array;
+  /** steps done; the GPU keeps this count in the seed cell's unused vapour slot */
   steps = 0;
-  frozen = false;
+  /** stage, stopped and entering bits; the GPU keeps them in the seed cell's boundary-mass slot */
+  flags = 0;
   readonly cfg: SimConfig;
+  private readonly packed: ReturnType<typeof packStages>;
 
   constructor(cfg: SimConfig) {
-    if (cfg.stopRadius > cfg.radius) throw new Error('the stop radius must lie inside the box');
     this.cfg = cfg;
+    this.packed = packStages(cfg);
     const size = this.size = 2 * cfg.radius + 1;
     this.a = new Uint32Array(size * size);
     this.b = new Uint32Array(size * size);
@@ -33,6 +36,8 @@ export class Reference {
     const o = this.index(0, 0);
     this.a[o] = 1; this.c[o] = ONE; this.d[o] = 0;
   }
+
+  get stopped(): boolean { return (this.flags & FLAG_STOPPED) !== 0; }
 
   index(x: number, y: number): number {
     return (y + this.cfg.radius) * this.size + x + this.cfg.radius;
@@ -48,10 +53,12 @@ export class Reference {
   }
 
   step(): void {
-    if (this.frozen || this.steps >= this.cfg.maxSteps) return;
-    const k = quantize(segmentAt(this.cfg.schedule, this.steps).kinetics);
-    const { a, cfg } = this;
+    if (this.stopped || this.steps >= this.cfg.maxSteps) return;
+    const { a, cfg, flags } = this;
+    const origin = this.index(0, 0);
     const t = this.steps;
+    const w = this.packed.words.subarray((flags & FLAG_STAGE) * STAGE_WORDS);
+    const [beta, alpha, theta, kappa, mu, gamma, sigma, gain, gainSign, entry, entrySign] = w;
 
     // i. Diffusion, on sites outside the crystal: the mean of the site and its six neighbours.
     // A neighbour inside the crystal, or outside the box, reflects: it counts as the site itself.
@@ -68,7 +75,7 @@ export class Reference {
       }
       const vapour = Math.floor((sum + 3) / 7);
       if (attached > 0) {
-        const ice = mulfrac(vapour, k.kappa);
+        const ice = mulfrac(vapour, kappa);
         c[i] += ice; b[i] += vapour - ice; d[i] = 0;
       } else d[i] = vapour;
     });
@@ -86,28 +93,39 @@ export class Reference {
       let vapour = d[i];
       if (attached > 0) {
         const attach = attached >= 4
-          || (attached === 3 && (b[i] >= ONE || (nearby < k.theta && b[i] >= k.alpha)))
-          || (attached <= 2 && b[i] >= k.beta);
+          || (attached === 3 && (b[i] >= ONE || (nearby < theta && b[i] >= alpha)))
+          || (attached <= 2 && b[i] >= beta);
         if (attach) {
           a2[i] = t + 2; c2[i] = b[i] + c[i]; b2[i] = 0; d2[i] = 0;
           return;
         }
-        const melted = mulfrac(b[i], k.mu), sublimed = mulfrac(c[i], k.gamma);
+        const melted = mulfrac(b[i], mu), sublimed = mulfrac(c[i], gamma);
         b2[i] = b[i] - melted; c2[i] = c[i] - sublimed; vapour += melted + sublimed;
       }
-      if (k.sigma > 0) {
+      if (sigma > 0) {
         const [fx, fy] = fold(x, y); // the same coin on all twelve images of a site keeps the symmetry
-        const e = mulfrac(vapour, k.sigma);
+        const e = mulfrac(vapour, sigma);
         vapour = hash(fx, fy, t, cfg.seed >>> 0) & 1 ? vapour + e : vapour - e;
       }
-      const g = mulfrac(vapour, k.gain);
-      d2[i] = k.gainSign ? vapour - g : vapour + g;
+      // Changing weather: a steady drift, and one jump as a stage begins.
+      const g = mulfrac(vapour, gain);
+      vapour = gainSign ? vapour - g : vapour + g;
+      if (flags & FLAG_ENTERING) {
+        const e = mulfrac(vapour, entry);
+        vapour = entrySign ? vapour - e : vapour + e;
+      }
+      d2[i] = vapour;
     });
 
+    // The seed cell keeps the books, from the crystal as it was when the step began:
+    // which stage the main branch has reached, and whether it has reached the stop radius.
+    let stage = 0;
+    for (let s = 1; s < MAX_STAGES; s++) if (this.packed.at[s] > 0 && a[this.index(this.packed.at[s], 0)]) stage = s;
+    this.flags = stage | (a[this.index(cfg.stopRadius, 0)] ? FLAG_STOPPED : 0) | (stage !== (flags & FLAG_STAGE) ? FLAG_ENTERING : 0);
     this.a = a2; this.b = b2; this.c = c2; this.d = d2;
     this.steps++;
-    this.d[this.index(0, 0)] = this.steps; // the seed cell's unused vapour slot counts the steps
-    if (this.a[this.index(cfg.stopRadius, 0)]) this.frozen = true;
+    this.b[origin] = this.flags;
+    this.d[origin] = this.steps;
   }
 
   run(steps: number): void {
@@ -121,11 +139,11 @@ export class Reference {
     return r;
   }
 
-  /** Total mass in units of ONE (the step counter in the seed cell is left out). */
+  /** Total mass in units of ONE (the books in the seed cell are left out). */
   mass(): number {
     let m = 0;
     const o = this.index(0, 0);
-    this.each((i) => { m += this.b[i] + this.c[i] + (i === o ? 0 : this.d[i]); });
+    this.each((i) => { m += this.c[i] + (i === o ? 0 : this.b[i] + this.d[i]); });
     return m / ONE;
   }
 

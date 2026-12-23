@@ -25,7 +25,7 @@ for (const { engine, backend, launch } of runs) {
   console.log(`${engine} ${backend}: ${result.ok ? 'identical to the reference' : 'DIFFERENT'}`);
   if (result.error) console.log(`  ${result.error}`);
   for (const r of result.results ?? []) {
-    console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}: step ${r.steps}, tip ${r.tip}${r.frozen ? ', stopped' : ''}, ${r.different} of ${r.values} values differ${r.probeOk ? '' : ', probe wrong'}`);
+    console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}: step ${r.steps}, tip ${r.tip}, stage ${r.stage}${r.stopped ? ', stopped' : ''}, ${r.different} of ${r.values} values differ${r.probeOk ? '' : ', probe wrong'}`);
   }
   failed ||= !result.ok;
 }

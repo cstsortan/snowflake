@@ -8,33 +8,34 @@ import type { Kinetics, SimConfig } from '../src/model/params.ts';
 import { Reference } from '../src/model/reference.ts';
 
 const base: Kinetics = { beta: 1.3, alpha: 0.08, theta: 0.025, kappa: 0.003, mu: 0.07, gamma: 0.00005, sigma: 0, gain: 0 };
+const one = (kinetics: Kinetics) => [{ at: 0, kinetics, entry: 1 }];
 const cases: { name: string; steps: number[]; cfg: SimConfig }[] = [
   {
     name: 'dendrite, no noise', steps: [1, 7, 400],
-    cfg: { radius: 40, stopRadius: 40, maxSteps: 1e9, rho: 0.8, seed: 1, schedule: [{ from: 0, kinetics: base }] },
+    cfg: { radius: 40, stopRadius: 40, maxSteps: 1e9, rho: 0.8, seed: 1, stages: one(base) },
   },
   {
     name: 'plate with knife edge, noise and vapour gain', steps: [300, 900],
     cfg: {
       radius: 33, stopRadius: 33, maxSteps: 1e9, rho: 0.64, seed: 0xdecade,
-      schedule: [{ from: 0, kinetics: { beta: 1.6, alpha: 0.21, theta: 0.0205, kappa: 0.07, mu: 0.015, gamma: 0.00005, sigma: 0.0001, gain: 0.00002 } }],
+      stages: one({ beta: 1.6, alpha: 0.21, theta: 0.0205, kappa: 0.07, mu: 0.015, gamma: 0.00005, sigma: 0.0001, gain: 0.00002 }),
     },
   },
   {
-    name: 'weather changes at steps 100 and 333, growth stops at radius 20', steps: [99, 100, 101, 5000],
+    name: 'four stages of weather, growth stops at radius 24', steps: [40, 80, 120, 200, 5000],
     cfg: {
-      radius: 30, stopRadius: 20, maxSteps: 1e9, rho: 0.8, seed: 42,
-      schedule: [
-        { from: 0, kinetics: { ...base, sigma: 0.00002 } },
-        { from: 100, kinetics: { ...base, beta: 1.9, mu: 0.02, gain: -0.4 } },
-        { from: 101, kinetics: { ...base, beta: 1.9, mu: 0.02, kappa: 0.05 } },
-        { from: 333, kinetics: { ...base, gain: 0.0001 } },
+      radius: 36, stopRadius: 24, maxSteps: 1e9, rho: 0.8, seed: 42,
+      stages: [
+        { at: 0, kinetics: { ...base, sigma: 0.00002 }, entry: 1 },
+        { at: 6, kinetics: { ...base, beta: 1.9, mu: 0.02, gain: -0.0005 }, entry: 0.6 },
+        { at: 12, kinetics: { ...base, beta: 1.1, kappa: 0.05 }, entry: 1.4 },
+        { at: 18, kinetics: { ...base, gain: 0.0001, sigma: 0.001 }, entry: 0.9 },
       ],
     },
   },
   {
     name: 'step limit', steps: [500],
-    cfg: { radius: 20, stopRadius: 20, maxSteps: 123, rho: 0.8, seed: 3, schedule: [{ from: 0, kinetics: base }] },
+    cfg: { radius: 20, stopRadius: 20, maxSteps: 123, rho: 0.8, seed: 3, stages: one(base) },
   },
 ];
 
@@ -72,8 +73,8 @@ async function main() {
       let different = 0;
       for (let i = 0; i < want.length; i++) if (got[i] !== want[i]) different++;
       const probe = await waitProbe(sim, ref.steps);
-      const probeOk = probe.tip === ref.tip() && probe.steps === ref.steps && probe.frozen === ref.frozen;
-      results.push({ name, steps: ref.steps, tip: ref.tip(), frozen: ref.frozen, values: want.length, different, probeOk, ok: different === 0 && probeOk && got.length === want.length });
+      const probeOk = probe.tip === ref.tip() && probe.steps === ref.steps && probe.stopped === ref.stopped && probe.stage === (ref.flags & 3);
+      results.push({ name, steps: ref.steps, tip: ref.tip(), stopped: ref.stopped, stage: ref.flags & 3, values: want.length, different, probeOk, ok: different === 0 && probeOk && got.length === want.length });
     }
   }
   return { kind, ok: results.every((r) => r.ok), results };

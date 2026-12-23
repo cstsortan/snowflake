@@ -7,7 +7,9 @@ export interface Probe {
   /** steps done */
   steps: number;
   /** growth has reached the stop radius */
-  frozen: boolean;
+  stopped: boolean;
+  /** stage of the weather the crystal is in */
+  stage: number;
 }
 
 export interface Backend {

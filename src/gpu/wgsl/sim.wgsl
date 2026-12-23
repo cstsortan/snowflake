@@ -1,15 +1,18 @@
 // The Gravner-Griffeath update on the wedge x >= y >= 0, in unsigned integers.
 // One element is one site: (a, b, c, d) = (attachment, boundary mass, crystal mass, vapour).
 // A step is two dispatches: diffuse (steps i and ii of the paper), then attach (iii, iv and v).
+//
+// The seed cell at index 0 never changes in the model, so its unused slots keep the books:
+// b = flags (bits 0-1 stage of the weather, 4 stopped, 8 a stage has just begun), d = steps done.
 
 struct Params {
   radius: i32,     // radius of the hexagonal box
   stop: i32,       // growth stops once the site (stop, 0) is attached
   width: i32,      // row length of the state buffers
   seed: u32,
-  beta: u32, alpha: u32, theta: u32, kappa: u32,
-  mu: u32, gamma: u32, sigma: u32, gain: u32,
-  gainSign: u32, pad0: u32, pad1: u32, pad2: u32,
+  at: vec4i,       // stage k begins once the site (at[k], 0) is attached; 0 = unused
+  // per stage: (beta, alpha, theta, kappa), (mu, gamma, sigma, gain), (gain sign, entry, entry sign, 0)
+  stage: array<vec4u, 12>,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -53,7 +56,9 @@ fn diffuse(@builtin(global_invocation_id) id: vec3u) {
   if (p.y > p.x || p.x + p.y > P.radius) { return; }      // not a wedge site
   let i = u32(p.y * P.width + p.x);
   let s = src[i];
-  if (s.x > 0u || at(vec2i(P.stop, 0)).x > 0u) { dst[i] = s; return; }
+  let books = src[0];
+  if (s.x > 0u || (books.y & 4u) != 0u) { dst[i] = s; return; }
+  let kappa = P.stage[(books.y & 3u) * 3u].w;
 
   // i. Diffusion: the mean of the site and its six neighbours. A neighbour in the crystal,
   // or outside the box, reflects: it counts as the site itself.
@@ -69,7 +74,7 @@ fn diffuse(@builtin(global_invocation_id) id: vec3u) {
 
   // ii. Freezing, on the boundary: kappa of the vapour becomes ice, the rest boundary mass.
   if (attached > 0) {
-    let ice = mulfrac(vapour, P.kappa);
+    let ice = mulfrac(vapour, kappa);
     dst[i] = vec4u(s.x, s.y + vapour - ice, s.z + ice, 0u);
   } else {
     dst[i] = vec4u(s.x, s.y, s.z, vapour);
@@ -82,10 +87,27 @@ fn attach(@builtin(global_invocation_id) id: vec3u) {
   if (p.y > p.x || p.x + p.y > P.radius) { return; }
   let i = u32(p.y * P.width + p.x);
   let s = src[i];
-  if (at(vec2i(P.stop, 0)).x > 0u) { dst[i] = s; return; }
-  let step = src[0].w;                                     // the seed cell's vapour slot counts steps
-  if (i == 0u) { dst[i] = vec4u(s.xyz, step + 1u); return; }
+  let books = src[0];
+  if ((books.y & 4u) != 0u) { dst[i] = s; return; }
+  let flags = books.y;
+  let step = books.w;
+
+  if (i == 0u) {
+    // The seed cell keeps the books, from the crystal as it was when the step began.
+    var stage = 0u;
+    for (var k = 1; k < 4; k++) {
+      if (P.at[k] > 0 && at(vec2i(P.at[k], 0)).x > 0u) { stage = u32(k); }
+    }
+    let stopped = select(0u, 4u, at(vec2i(P.stop, 0)).x > 0u);
+    dst[i] = vec4u(s.x, stage | stopped | select(0u, 8u, stage != (flags & 3u)), s.z, step + 1u);
+    return;
+  }
   if (s.x > 0u) { dst[i] = s; return; }
+
+  let base = (flags & 3u) * 3u;
+  let k0 = P.stage[base];
+  let k1 = P.stage[base + 1u];
+  let k2 = P.stage[base + 2u];
 
   var attached = 0;
   var nearby = s.w;
@@ -101,28 +123,33 @@ fn attach(@builtin(global_invocation_id) id: vec3u) {
   if (attached > 0) {
     // iii. Attachment: the threshold depends on how many neighbours are already ice.
     let join = attached >= 4
-      || (attached == 3 && (s.y >= ONE || (nearby < P.theta && s.y >= P.alpha)))
-      || (attached <= 2 && s.y >= P.beta);
+      || (attached == 3 && (s.y >= ONE || (nearby < k0.z && s.y >= k0.y)))
+      || (attached <= 2 && s.y >= k0.x);
     if (join) { dst[i] = vec4u(step + 2u, 0u, s.y + s.z, 0u); return; }
     // iv. Melting: a little boundary mass and unattached ice go back to vapour.
-    let melted = mulfrac(s.y, P.mu);
-    let sublimed = mulfrac(s.z, P.gamma);
+    let melted = mulfrac(s.y, k1.x);
+    let sublimed = mulfrac(s.z, k1.y);
     out.y = s.y - melted;
     out.z = s.z - sublimed;
     vapour += melted + sublimed;
   }
   // v. Noise, with the same coin on all twelve images of the site.
-  if (P.sigma > 0u) {
-    let e = mulfrac(vapour, P.sigma);
+  if (k1.z > 0u) {
+    let e = mulfrac(vapour, k1.z);
     if ((hash(p, step, P.seed) & 1u) == 1u) { vapour += e; } else { vapour -= e; }
   }
-  // Changing weather: all vapour grows or shrinks a little.
-  let g = mulfrac(vapour, P.gain);
-  if (P.gainSign == 1u) { out.w = vapour - g; } else { out.w = vapour + g; }
+  // Changing weather: a steady drift, and one jump as a stage begins.
+  let g = mulfrac(vapour, k1.w);
+  if (k2.x == 1u) { vapour -= g; } else { vapour += g; }
+  if ((flags & 8u) != 0u) {
+    let e = mulfrac(vapour, k2.y);
+    if (k2.z == 1u) { vapour -= e; } else { vapour += e; }
+  }
+  out.w = vapour;
   dst[i] = out;
 }
 
-// dst[0] = (cells of the main branch, steps done, 1 when growth has stopped, 0)
+// dst[0] = (cells of the main branch, steps done, flags, 0)
 @compute @workgroup_size(1)
 fn probe() {
   var tip = 0u;
@@ -130,5 +157,5 @@ fn probe() {
     if (at(vec2i(i, 0)).x == 0u) { break; }
     tip = u32(i);
   }
-  dst[0] = vec4u(tip, src[0].w, u32(at(vec2i(P.stop, 0)).x > 0u), 0u);
+  dst[0] = vec4u(tip, src[0].w, src[0].y, 0u);
 }
