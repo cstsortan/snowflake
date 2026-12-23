@@ -1,8 +1,10 @@
 node_modules/
 dist/
 reel/
-.wrangler/
-.*/
+scratch/
+mobile-check-out/
 *.log
 .DS_Store
-scratch/
+# hidden folders hold local state: build caches, editor and tool settings
+.*/
+!.github/
