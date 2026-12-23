@@ -78,11 +78,15 @@ export function createEngine(backend: Backend, { onChange, growSeconds = 8, stil
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
     if (paused || !cfg) return;
-    // A late frame is one that takes longer than this display's good ones; the quicker fifth of
-    // recent frames says how long those are, whatever the refresh rate.
-    recent.push(dt);
-    if (recent.length > 40) recent.shift();
-    beat = Math.max([...recent].sort((x, y) => x - y)[recent.length >> 2], 1 / 240);
+    // A late frame is one that takes longer than this display's good ones; the quicker quarter of
+    // recent frames says how long those are, whatever the refresh rate. Only frames that carry
+    // little or no simulation count (a session's first dozen, and those between flakes):
+    // under load every frame is slow, and a slow chip would pass for a slow display.
+    if (state.phase !== 'growing' || recent.length < 12) {
+      recent.push(dt);
+      if (recent.length > 40) recent.shift();
+      beat = Math.max([...recent].sort((x, y) => x - y)[recent.length >> 2], 1 / 240);
+    }
 
     if (state.phase === 'growing') {
       const probe = backend.probe;
