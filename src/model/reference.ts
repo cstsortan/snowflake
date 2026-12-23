@@ -21,6 +21,7 @@ export class Reference {
   readonly cfg: SimConfig;
 
   constructor(cfg: SimConfig) {
+    if (cfg.stopRadius > cfg.radius) throw new Error('the stop radius must lie inside the box');
     this.cfg = cfg;
     const size = this.size = 2 * cfg.radius + 1;
     this.a = new Uint32Array(size * size);
