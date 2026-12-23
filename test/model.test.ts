@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { ONE, fix, frac, hash, mulfrac } from '../src/model/fixed.ts';
 import { fold, hexDistance } from '../src/model/lattice.ts';
 import { Reference } from '../src/model/reference.ts';
-import { FLAG_ENTERING, type Kinetics, type SimConfig } from '../src/model/params.ts';
+import { FLAG_ENTERING, packStages, type Kinetics, type SimConfig } from '../src/model/params.ts';
+import { configFor, decode, encode } from '../src/model/weather.ts';
 
 const dendrite: Kinetics = { beta: 1.3, alpha: 0.08, theta: 0.025, kappa: 0.003, mu: 0.07, gamma: 0.00005, sigma: 0, gain: 0 };
 const config = (over: Partial<SimConfig> = {}, k: Partial<Kinetics> = {}): SimConfig => ({
@@ -137,4 +138,31 @@ test('a stage begins when the main branch reaches its radius, and its entry scal
   assert.ok(Math.abs(b.d[far] / a.d[far] - 0.5) < 1e-6, 'vapour halved far from the crystal');
   a.run(200); b.run(200);
   assert.ok(b.tip() < a.tip(), `less vapour and a higher threshold slow the branch (${b.tip()} < ${a.tip()})`);
+});
+
+test('a flake code holds the whole weather and gives back the same configuration', () => {
+  for (const w of [{ temp: -10, humid: 0, wind: 0, seed: 0 }, { temp: -15, humid: 19, wind: 5, seed: 123456 }, { temp: -20, humid: 31, wind: 7, seed: 2 ** 18 - 1 }]) {
+    const code = encode(w);
+    assert.match(code, /^[0-9A-HJKMNP-TV-Z]{3}-[0-9A-HJKMNP-TV-Z]{3}$/);
+    assert.deepEqual(decode(code), w);
+    assert.deepEqual(decode(code.toLowerCase().replace('-', ' ')), w, 'forgiving about case and the dash');
+    assert.deepEqual(configFor(decode(code)!), configFor(w));
+    assert.notDeepEqual(configFor({ ...w, seed: w.seed ^ 1 }), configFor(w));
+  }
+  assert.equal(decode('ZZZ-ZZZ'), null, 'a temperature outside the table');
+  assert.equal(decode('nope'), null);
+});
+
+test('every weather gives a valid configuration', () => {
+  for (let temp = -10; temp >= -20; temp--) for (const wind of [0, 1, 3, 7]) for (const humid of [0, 31]) for (let seed = 0; seed < 40; seed++) {
+    const cfg = configFor({ temp, humid, wind, seed });
+    packStages(cfg);   // throws if the stages are out of order or outside the box
+    assert.equal(cfg.stages.length, 1 + (wind === 0 ? 0 : wind <= 2 ? 1 : wind <= 5 ? 2 : 3));
+    assert.ok(cfg.rho > 0.3 && cfg.rho < 1);
+    for (const s of cfg.stages) {
+      assert.ok(s.entry >= 0.5 && s.entry <= 1.9);
+      assert.ok(s.kinetics.beta > 1 && s.kinetics.mu < 0.2 && s.kinetics.kappa < 0.2);
+      assert.ok(s.at < cfg.stopRadius);
+    }
+  }
 });
