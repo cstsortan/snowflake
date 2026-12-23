@@ -1,0 +1,11 @@
+// Cloudflare Workers, static assets only: there is no server code.
+{
+  "name": "snowflake",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "dist",
+    // A missing file is a 404, not the app.
+    "not_found_handling": "none"
+  },
+  "routes": [{ "pattern": "snowflake.tsortanidis.app", "custom_domain": true }]
+}
