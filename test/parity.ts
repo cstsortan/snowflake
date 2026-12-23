@@ -3,7 +3,7 @@
 
 import { createWebGL2Sim } from '../src/gpu/webgl2.ts';
 import { createWebGPUSim } from '../src/gpu/webgpu.ts';
-import type { Backend } from '../src/gpu/backend.ts';
+import type { Sim as Backend } from '../src/gpu/backend.ts';
 import type { Kinetics, SimConfig } from '../src/model/params.ts';
 import { Reference } from '../src/model/reference.ts';
 

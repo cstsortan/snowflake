@@ -4,10 +4,11 @@
 import { fix } from '../model/fixed.ts';
 import { wedgeSize } from '../model/lattice.ts';
 import { FLAG_STAGE, FLAG_STOPPED, packStages, type SimConfig } from '../model/params.ts';
-import type { Backend, Probe } from './backend.ts';
+import type { Backend, Probe, Sim } from './backend.ts';
+import pictureSource from './wgsl/picture.wgsl?raw';
 import simSource from './wgsl/sim.wgsl?raw';
 
-export interface WebGPUSim extends Backend {
+export interface WebGPUSim extends Sim {
   readonly device: GPUDevice;
   /** The buffer that holds the current state. */
   readonly state: GPUBuffer;
@@ -46,7 +47,6 @@ export function createWebGPUSim(device: GPUDevice): WebGPUSim {
   });
 
   return {
-    kind: 'webgpu',
     device,
     params,
     get state() { return front!; },
@@ -128,6 +128,107 @@ export function createWebGPUSim(device: GPUDevice): WebGPUSim {
       const out = new Uint32Array(read.getMappedRange().slice(0));
       read.destroy();
       return out;
+    },
+  };
+}
+
+/** The whole WebGPU path: the simulation, the map of the crystal, and the picture. */
+export async function createWebGPU(canvas: HTMLCanvasElement, mapSize = 1024): Promise<Backend | null> {
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const device = await adapter?.requestDevice();
+  if (!device) return null;
+
+  // Everything is built before the canvas is touched: a canvas that has given out a WebGPU
+  // context cannot fall back to WebGL2.
+  device.pushErrorScope('validation');
+  const sim = createWebGPUSim(device);
+  const module = device.createShaderModule({ code: pictureSource });
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  const pipeline = (entryPoint: string, formats: GPUTextureFormat[]) => device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module, entryPoint: 'fullscreen' },
+    fragment: { module, entryPoint, targets: formats.map((f) => ({ format: f })) },
+  });
+  const unfold = pipeline('unfold', ['rgba8unorm', 'rgba8unorm']), shrink = pipeline('shrink', ['rgba8unorm']), composite = pipeline('composite', [format]);
+
+  const LEVELS = 9;       // as blurred as the halo ever asks for
+  const map = () => device.createTexture({
+    size: [mapSize, mapSize], format: 'rgba8unorm', mipLevelCount: LEVELS,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  const surface = map(), field = map();
+  const level = (t: GPUTexture, i: number) => t.createView({ baseMipLevel: i, mipLevelCount: 1 });
+  const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
+  const chain = [surface, field].flatMap((t) => Array.from({ length: LEVELS - 1 }, (_, i) => ({
+    target: level(t, i + 1),
+    group: device.createBindGroup({ layout: shrink.getBindGroupLayout(0), entries: [{ binding: 3, resource: level(t, i) }, { binding: 4, resource: sampler }] }),
+  })));
+  const unfoldParams = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const look = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const compositeGroup = device.createBindGroup({
+    layout: composite.getBindGroupLayout(0),
+    entries: [{ binding: 4, resource: sampler }, { binding: 5, resource: surface.createView() }, { binding: 6, resource: field.createView() }, { binding: 7, resource: { buffer: look } }],
+  });
+  const error = await device.popErrorScope();
+  if (error) { device.destroy(); throw new Error(error.message); }
+
+  const context = canvas.getContext('webgpu');
+  if (!context) { device.destroy(); return null; }
+  context.configure({ device, format, alphaMode: 'opaque' });
+
+  let unfoldGroup: GPUBindGroup, unfolded: GPUBuffer | null = null;
+  let generation = 0, mapped = '';
+  const draw = (encoder: GPUCommandEncoder, views: GPUTextureView[], pipe: GPURenderPipeline, group: GPUBindGroup) => {
+    const pass = encoder.beginRenderPass({ colorAttachments: views.map((view) => ({ view, loadOp: 'clear', storeOp: 'store' })) });
+    pass.setPipeline(pipe);
+    pass.setBindGroup(0, group);
+    pass.draw(3);
+    pass.end();
+  };
+  const top = [level(surface, 0), level(field, 0)];
+
+  return {
+    kind: 'webgpu',
+    lost: device.lost,
+    get steps() { return sim.steps; },
+    get probe() { return sim.probe; },
+    reset(cfg) { sim.reset(cfg); generation++; },
+    step: (n) => sim.step(n),
+    requestProbe: () => sim.requestProbe(),
+    readState: () => sim.readState(),
+
+    render(view) {
+      const encoder = device.createCommandEncoder();
+      const reveal = Math.min(view.reveal, 0xfffffff0);
+      const key = [generation, sim.steps, reveal, view.cells, view.fresh].join();
+      if (key !== mapped) {
+        mapped = key;
+        if (unfolded !== sim.state) {
+          unfolded = sim.state;
+          unfoldGroup = device.createBindGroup({
+            layout: unfold.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: { buffer: sim.params } }, { binding: 1, resource: { buffer: sim.state } }, { binding: 2, resource: { buffer: unfoldParams } }],
+          });
+        }
+        const u = new ArrayBuffer(32);
+        new Float32Array(u).set([mapSize, view.cells, Math.max(view.fresh, 1), fix(sim.cfg.rho)]);
+        new Uint32Array(u)[4] = reveal;
+        device.queue.writeBuffer(unfoldParams, 0, u);
+        draw(encoder, top, unfold, unfoldGroup);
+        for (const { target, group } of chain) draw(encoder, [target], shrink, group);
+      }
+      const { palette } = view;
+      device.queue.writeBuffer(look, 0, new Float32Array([
+        canvas.width, canvas.height, view.cx, canvas.height - view.cy,
+        view.scale, view.cells, view.rotation, view.time,
+        ...palette.deep, view.mist,
+        ...palette.sky, mapSize,
+        ...palette.cold, view.call,
+        ...palette.warm, 0,
+        Math.cos(view.light), Math.sin(view.light), 0, 0,
+      ]));
+      draw(encoder, [context.getCurrentTexture().createView()], composite, compositeGroup);
+      device.queue.submit([encoder.finish()]);
     },
   };
 }

@@ -12,8 +12,7 @@ export interface Probe {
   stage: number;
 }
 
-export interface Backend {
-  readonly kind: 'webgpu' | 'webgl2';
+export interface Sim {
   /** Start a new crystal. */
   reset(cfg: SimConfig): void;
   /** Queue up to n steps; fewer when the step limit is near. */
@@ -27,4 +26,41 @@ export interface Backend {
   readState(): Promise<Uint32Array>;
 }
 
-export type BackendKind = Backend['kind'];
+export type Rgb = [number, number, number];
+
+/** The backdrop at its edge and behind the crystal, and the two coloured lights. */
+export interface Palette { deep: Rgb; sky: Rgb; cold: Rgb; warm: Rgb }
+
+/** How to draw one frame. Pixels are those of the canvas, y down. */
+export interface View {
+  /** centre of the crystal */
+  cx: number;
+  cy: number;
+  /** pixels from the centre to the edge of the mapped square */
+  scale: number;
+  /** cells from the centre to the edge of the mapped square */
+  cells: number;
+  /** rotation of the crystal, radians */
+  rotation: number;
+  /** seconds, for the glints and the drifting specks */
+  time: number;
+  /** show ice attached up to this step (Infinity: all of it) */
+  reveal: number;
+  /** ice younger than this many steps glows */
+  fresh: number;
+  /** how much of the vapour to show, 0 to 1 */
+  mist: number;
+  /** how strongly a waiting seed calls for a tap, 0 to 1 */
+  call: number;
+  /** direction the cold light comes from, radians; the warm light is opposite */
+  light: number;
+  palette: Palette;
+}
+
+export interface Backend extends Sim {
+  readonly kind: 'webgpu' | 'webgl2';
+  /** Draw the crystal to the canvas at its current size. */
+  render(view: View): void;
+  /** Settles if the graphics device goes away (WebGPU; WebGL2 has its own event on the canvas). */
+  readonly lost?: Promise<unknown>;
+}

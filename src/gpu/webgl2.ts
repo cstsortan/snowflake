@@ -4,7 +4,9 @@
 import { fix } from '../model/fixed.ts';
 import { wedgeSize } from '../model/lattice.ts';
 import { FLAG_STAGE, FLAG_STOPPED, packStages, type SimConfig } from '../model/params.ts';
-import type { Backend, Probe } from './backend.ts';
+import type { Backend, Probe, Sim, View } from './backend.ts';
+import compositeSource from './glsl/composite.frag.glsl?raw';
+import unfoldSource from './glsl/unfold.frag.glsl?raw';
 import vertexSource from './glsl/fullscreen.vert.glsl?raw';
 import simSource from './glsl/sim.frag.glsl?raw';
 
@@ -45,7 +47,7 @@ export function uniforms(gl: GL, program: WebGLProgram) {
   };
 }
 
-export interface WebGL2Sim extends Backend {
+export interface WebGL2Sim extends Sim {
   readonly gl: GL;
   /** The texture that holds the current state. */
   readonly state: WebGLTexture;
@@ -109,7 +111,6 @@ export function createWebGL2Sim(gl: GL): WebGL2Sim {
   };
 
   return {
-    kind: 'webgl2',
     gl,
     get state() { return front.texture; },
     get cfg() { return cfg; },
@@ -167,6 +168,76 @@ export function createWebGL2Sim(gl: GL): WebGL2Sim {
       gl.bindFramebuffer(gl.FRAMEBUFFER, front.framebuffer);
       gl.readPixels(0, 0, width, height, gl.RGBA_INTEGER, gl.UNSIGNED_INT, out);
       return out;
+    },
+  };
+}
+
+/** The whole WebGL2 path: the simulation, the map of the crystal, and the picture. */
+export function createWebGL2(canvas: HTMLCanvasElement, mapSize = 1024): Backend | null {
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+  if (!gl) return null;
+  const sim = createWebGL2Sim(gl);
+  const unfold = compile(gl, unfoldSource), composite = compile(gl, compositeSource);
+  const uUnfold = uniforms(gl, unfold), uComposite = uniforms(gl, composite);
+
+  const texture = (levels: number, minFilter: number) => {
+    const t = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, mapSize, mapSize);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
+    return t;
+  };
+  const levels = Math.log2(mapSize) + 1;
+  const surface = texture(levels, gl.LINEAR_MIPMAP_LINEAR), field = texture(levels, gl.LINEAR_MIPMAP_LINEAR);
+  const map = gl.createFramebuffer()!;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, map);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, surface, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, field, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+
+  let generation = 0, mapped = '';
+
+  return {
+    kind: 'webgl2',
+    get steps() { return sim.steps; },
+    get probe() { return sim.probe; },
+    reset(cfg) { sim.reset(cfg); generation++; },
+    step: (n) => sim.step(n),
+    requestProbe: () => sim.requestProbe(),
+    readState: () => sim.readState(),
+
+    render(view: View) {
+      const reveal = Math.min(view.reveal, 0xfffffff0);
+      const key = [generation, sim.steps, reveal, view.cells, view.fresh].join();
+      gl.disable(gl.BLEND);
+      gl.activeTexture(gl.TEXTURE0);
+      if (key !== mapped) {
+        mapped = key;
+        gl.useProgram(unfold);
+        uUnfold.i('uRadius', sim.cfg.radius); uUnfold.f('uSize', mapSize); uUnfold.f('uCells', view.cells);
+        uUnfold.u('uReveal', reveal); uUnfold.f('uFresh', Math.max(view.fresh, 1)); uUnfold.f('uRho', fix(sim.cfg.rho));
+        gl.bindFramebuffer(gl.FRAMEBUFFER, map);
+        gl.viewport(0, 0, mapSize, mapSize);
+        gl.bindTexture(gl.TEXTURE_2D, sim.state);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        for (const t of [surface, field]) { gl.bindTexture(gl.TEXTURE_2D, t); gl.generateMipmap(gl.TEXTURE_2D); }
+      }
+      gl.useProgram(composite);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.bindTexture(gl.TEXTURE_2D, surface);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, field);
+      gl.activeTexture(gl.TEXTURE0);
+      const u = uComposite, { palette } = view;
+      u.i('uSurface', 0); u.i('uField', 1);
+      u.f('uRes', canvas.width, canvas.height); u.f('uCentre', view.cx, canvas.height - view.cy);
+      u.f('uScale', view.scale); u.f('uCells', view.cells); u.f('uRot', view.rotation); u.f('uTime', view.time); u.f('uMist', view.mist); u.f('uCall', view.call);
+      u.f('uDeep', ...palette.deep); u.f('uSky', ...palette.sky); u.f('uCold', ...palette.cold); u.f('uWarm', ...palette.warm);
+      u.f('uLight', Math.cos(view.light), Math.sin(view.light));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
     },
   };
 }
